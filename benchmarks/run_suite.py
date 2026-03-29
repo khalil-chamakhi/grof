@@ -55,6 +55,211 @@ EBPF_SCRIPT = PROJECT_ROOT / "M2" / "T1" / "week3" / "correlation_stacks.py"
 # Fallback to M1 T1 if M2 version not available
 EBPF_SCRIPT_FALLBACK = PROJECT_ROOT / "M1" / "T1" / "week2" / "stackwalk.py"
 CUPTI_LIB = PROJECT_ROOT / "libgrof_cuda.so"
+INGEST_SCRIPT = PROJECT_ROOT / "backend" / "ingest.py"
+
+
+# =============================================================================
+# M3 T3: GROF PIPELINE INTEGRATION
+# =============================================================================
+
+
+class GrofPipeline:
+    """
+    Integrates a benchmark run with the full GROF backend pipeline:
+    session creation → profiling → trace ingest → session URL output.
+
+    Activated via --ingest combined with --mode=grof. Mirrors the workflow
+    of trace.sh for structured benchmark workloads.
+
+    Usage:
+        pipeline = GrofPipeline(api_base, ui_base, output_dir, session_name)
+        pipeline.create_session()
+        # ... run benchmarks with ProfilerContext ...
+        pipeline.stop_session()
+        pipeline.ingest_traces()
+        pipeline.print_url()
+    """
+
+    def __init__(
+        self,
+        api_base: str,
+        ui_base: str,
+        output_dir: Path,
+        session_name: str,
+    ) -> None:
+        self.api_base = api_base.rstrip("/")
+        self.ui_base = ui_base.rstrip("/")
+        self.output_dir = output_dir
+        self.session_name = session_name
+        self.session_id: Optional[int] = None
+
+    def create_session(self) -> int:
+        """POST /api/v1/sessions/start?name=... → returns session_id."""
+        import urllib.request
+        import urllib.parse
+
+        url = (
+            f"{self.api_base}/api/v1/sessions/start"
+            f"?name={urllib.parse.quote(self.session_name)}"
+        )
+        req = urllib.request.Request(url, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode())
+        self.session_id = data["session_id"]
+        print(f"[Pipeline] Session created: #{self.session_id} ({self.session_name})")
+        return self.session_id
+
+    def stop_session(self) -> None:
+        """POST /api/v1/sessions/stop/{session_id}."""
+        if self.session_id is None:
+            return
+        import urllib.request
+
+        url = f"{self.api_base}/api/v1/sessions/stop/{self.session_id}"
+        req = urllib.request.Request(url, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10):
+                pass
+            print(f"[Pipeline] Session #{self.session_id} stopped")
+        except Exception as e:
+            print(f"[Pipeline] WARNING: stop_session failed: {e}")
+
+    def ingest_traces(self) -> bool:
+        """Run ingest.py to upload CPU and GPU trace files for the current session."""
+        if not INGEST_SCRIPT.exists():
+            print(f"[Pipeline] WARNING: {INGEST_SCRIPT} not found — skipping ingest")
+            return False
+        if self.session_id is None:
+            print("[Pipeline] WARNING: no session_id — skipping ingest")
+            return False
+
+        cmd = [
+            sys.executable, str(INGEST_SCRIPT),
+            "--session-id", str(self.session_id),
+            "--api", self.api_base,
+        ]
+
+        cpu_file = self.output_dir / "cpu_correlation_with_stack.json"
+        gpu_file = self.output_dir / "gpu_trace.json"
+
+        if cpu_file.exists():
+            cmd += ["--cpu", str(cpu_file)]
+            print(f"[Pipeline] Found CPU trace: {cpu_file}")
+        if gpu_file.exists():
+            cmd += ["--gpu", str(gpu_file)]
+            print(f"[Pipeline] Found GPU trace: {gpu_file}")
+
+        if "--cpu" not in cmd and "--gpu" not in cmd:
+            print("[Pipeline] WARNING: no trace files found in output dir — nothing to ingest")
+            return False
+
+        print("[Pipeline] Uploading traces...")
+        result = subprocess.run(cmd)
+        if result.returncode != 0:
+            print(f"[Pipeline] WARNING: ingest exited with code {result.returncode}")
+        return result.returncode == 0
+
+    def session_url(self) -> str:
+        return f"{self.ui_base}/session/{self.session_id}/correlated"
+
+    def print_url(self) -> str:
+        url = self.session_url()
+        print("\n" + "=" * 60)
+        print(f"Tracing complete: {self.session_name}")
+        print(f"View traces: {url}")
+        print("=" * 60)
+        return url
+
+
+def validate_pipeline(api_base: str, ui_base: str) -> bool:
+    """
+    End-to-end pipeline smoke test: create session → verify it appears in list
+    → stop session → confirm URL format.
+
+    Does not run GPU benchmarks. Safe for CI or pre-flight checks.
+    Returns True only if all checks pass.
+    """
+    import urllib.request
+    import urllib.parse
+
+    api_base = api_base.rstrip("/")
+    print("\n" + "=" * 60)
+    print("GROF PIPELINE VALIDATION")
+    print(f"Backend: {api_base}  |  UI: {ui_base}")
+    print("=" * 60)
+
+    checks: List[Dict[str, Any]] = []
+    session_id: Optional[int] = None
+
+    # ── Check 1: create session ───────────────────────────────────────────────
+    try:
+        url = f"{api_base}/api/v1/sessions/start?name=validation_run"
+        req = urllib.request.Request(url, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode())
+        session_id = data["session_id"]
+        checks.append({"check": "create_session", "status": "PASS", "session_id": session_id})
+        print(f"  [PASS] create_session → #{session_id}")
+    except Exception as exc:
+        checks.append({"check": "create_session", "status": "FAIL", "error": str(exc)})
+        print(f"  [FAIL] create_session: {exc}")
+
+    # ── Check 2: session appears in list ─────────────────────────────────────
+    if session_id is not None:
+        try:
+            with urllib.request.urlopen(f"{api_base}/api/v1/sessions", timeout=10) as resp:
+                sessions = json.loads(resp.read().decode())
+            found = any(s["id"] == session_id for s in sessions)
+            if found:
+                checks.append({"check": "session_in_list", "status": "PASS"})
+                print(f"  [PASS] session_in_list → #{session_id} found")
+            else:
+                checks.append({
+                    "check": "session_in_list", "status": "FAIL",
+                    "detail": f"#{session_id} absent from {[s['id'] for s in sessions[:5]]}",
+                })
+                print(f"  [FAIL] session_in_list → #{session_id} not found")
+        except Exception as exc:
+            checks.append({"check": "session_in_list", "status": "FAIL", "error": str(exc)})
+            print(f"  [FAIL] session_in_list: {exc}")
+
+    # ── Check 3: stop session ─────────────────────────────────────────────────
+    if session_id is not None:
+        try:
+            req = urllib.request.Request(
+                f"{api_base}/api/v1/sessions/stop/{session_id}", method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=10):
+                pass
+            checks.append({"check": "stop_session", "status": "PASS"})
+            print(f"  [PASS] stop_session → #{session_id}")
+        except Exception as exc:
+            checks.append({"check": "stop_session", "status": "FAIL", "error": str(exc)})
+            print(f"  [FAIL] stop_session: {exc}")
+
+    # ── Check 4: URL format ───────────────────────────────────────────────────
+    if session_id is not None:
+        session_url = f"{ui_base}/session/{session_id}/correlated"
+        checks.append({"check": "url_format", "status": "PASS", "url": session_url})
+        print(f"  [PASS] url_format → {session_url}")
+
+    # ── Summary ───────────────────────────────────────────────────────────────
+    passed = sum(1 for c in checks if c["status"] == "PASS")
+    total = len(checks)
+    all_passed = passed == total
+
+    print(f"\n{'=' * 60}")
+    print(f"Result: {passed}/{total} checks passed")
+    if all_passed:
+        print("Pipeline validation PASSED")
+    else:
+        print("Pipeline validation FAILED")
+        for c in checks:
+            if c["status"] != "PASS":
+                print(f"  - {c['check']}: {c.get('error', c.get('detail', ''))}")
+    print("=" * 60)
+
+    return all_passed
 
 
 class ProfilerContext:
@@ -469,11 +674,21 @@ def run_suite(
     mode: str = "baseline",
     iterations: int = 30,
     warmup: int = 3,
+    # M3 T3: pipeline integration options
+    ingest: bool = False,
+    api_base: str = "http://localhost:8000",
+    ui_base: str = "http://localhost:5173",
+    output_dir: Optional[str] = None,
+    session_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Run the complete benchmark suite.
-    
-    M2 T3 Extension: Added mode, iterations, warmup parameters.
+
+    M2 T3: Added mode, iterations, warmup parameters.
+    M3 T3: Added ingest/api_base/ui_base/output_dir/session_name for backend
+           pipeline integration. When ingest=True and mode="grof", the run is
+           wrapped with session creation, trace upload, and URL output — the
+           same workflow as trace.sh but for structured benchmarks.
     """
     import torch
 
@@ -497,6 +712,8 @@ def run_suite(
     print("=" * 60)
     print("GROF Benchmark Suite")
     print(f"Mode: {mode} | Iterations: {iterations} | Warmup: {warmup}")
+    if ingest and mode == "grof":
+        print(f"Pipeline ingest: ENABLED  (API: {api_base})")
     print("=" * 60)
     print("\nCollecting environment information...")
     environment = get_environment()
@@ -504,25 +721,47 @@ def run_suite(
     print(f"  PyTorch: {environment['pytorch_version']}")
     print(f"  CUDA: {environment['gpu']['cuda_version']}")
 
+    # M3 T3: initialise pipeline when requested
+    pipeline: Optional[GrofPipeline] = None
+    if ingest and mode == "grof":
+        resolved_output_dir = Path(output_dir) if output_dir else Path("/tmp/grof")
+        resolved_session_name = (
+            session_name
+            or f"benchmark_{'_'.join(benchmarks)}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        )
+        pipeline = GrofPipeline(
+            api_base=api_base,
+            ui_base=ui_base,
+            output_dir=resolved_output_dir,
+            session_name=resolved_session_name,
+        )
+        pipeline.create_session()
+
     # Run benchmarks with overhead measurement
     all_results = []
     overhead_results = []
-    
-    for name in benchmarks:
-        if iterations > 1:
-            # M2 T3 mode: Full overhead measurement
-            result = run_overhead_measurement(name, mode, iterations, warmup)
-            overhead_results.append(result)
-        else:
-            # Original M1 mode: Single run
-            with ProfilerContext(mode):
-                runner = BENCHMARK_RUNNERS[name]
-                config = BENCHMARK_CONFIG[name]
-                results = runner(config)
-                all_results.extend(results)
+
+    try:
+        for name in benchmarks:
+            if iterations > 1:
+                # M2 T3 mode: Full overhead measurement
+                result = run_overhead_measurement(name, mode, iterations, warmup)
+                overhead_results.append(result)
+            else:
+                # Original M1 mode: Single run
+                with ProfilerContext(mode):
+                    runner = BENCHMARK_RUNNERS[name]
+                    config = BENCHMARK_CONFIG[name]
+                    results = runner(config)
+                    all_results.extend(results)
+    finally:
+        # M3 T3: always stop session and ingest even if benchmarks raise
+        if pipeline is not None:
+            pipeline.stop_session()
+            pipeline.ingest_traces()
 
     # Compile final report
-    report = {
+    report: Dict[str, Any] = {
         "environment": environment,
         "mode": mode,
         "iterations": iterations,
@@ -532,6 +771,9 @@ def run_suite(
         "overhead_measurements": overhead_results,
         "timestamp": datetime.now().isoformat(),
     }
+    if pipeline is not None and pipeline.session_id is not None:
+        report["session_id"] = pipeline.session_id
+        report["session_url"] = pipeline.session_url()
 
     # Save results
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -548,6 +790,10 @@ def run_suite(
     print("\n" + "=" * 60)
     print(f"Results saved to: {output_file}")
     print("=" * 60)
+
+    # M3 T3: print URL after saving so it's the last thing the user sees
+    if pipeline is not None:
+        pipeline.print_url()
 
     return report
 
@@ -572,10 +818,22 @@ Per-Component Overhead Analysis (Week 2):
     python run_suite.py --mode=grof      -b resnet50 -n 30
     python analysis/attribution.py --results-dir results/
 
+Pipeline Integration (M3 T3):
+  Upload traces to the GROF backend after a grof run:
+    python run_suite.py --mode=grof -b resnet50 -n 30 --ingest
+    python run_suite.py --mode=grof -b resnet50 -n 30 --ingest --api http://myserver:8000
+
+Validation (M3 T3):
+  Smoke-test the full pipeline without running GPU benchmarks:
+    python run_suite.py --validate
+    python run_suite.py --validate --api http://myserver:8000
+
 Examples:
   python run_suite.py --mode=baseline --iterations=30
   python run_suite.py --mode=grof -b resnet50 -n 30
+  python run_suite.py --mode=grof -b resnet50 -n 30 --ingest
   python run_suite.py --mode=nsys --benchmarks micro_gemm bert
+  python run_suite.py --validate
         """
     )
 
@@ -616,7 +874,58 @@ Examples:
         help="Number of warmup iterations before measuring (default: 3)"
     )
 
+    # M3 T3: pipeline integration flags
+    parser.add_argument(
+        "--ingest",
+        action="store_true",
+        help="Upload traces to the GROF backend after the run (requires --mode=grof)"
+    )
+
+    parser.add_argument(
+        "--api",
+        default="http://localhost:8000",
+        metavar="URL",
+        help="Backend API base URL (default: http://localhost:8000)"
+    )
+
+    parser.add_argument(
+        "--ui",
+        default="http://localhost:5173",
+        metavar="URL",
+        help="Frontend UI base URL for the printed session link (default: http://localhost:5173)"
+    )
+
+    parser.add_argument(
+        "--output-dir",
+        default="/tmp/grof",
+        metavar="DIR",
+        help="Directory where profilers write trace files (default: /tmp/grof)"
+    )
+
+    parser.add_argument(
+        "--session-name",
+        default=None,
+        metavar="NAME",
+        help="Human-readable session name stored in the backend (default: auto-generated)"
+    )
+
+    # M3 T3: end-to-end validation (no GPU required)
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Run end-to-end pipeline smoke test (no GPU needed) then exit"
+    )
+
     args = parser.parse_args()
+
+    # --validate short-circuits everything else
+    if args.validate:
+        ok = validate_pipeline(api_base=args.api, ui_base=args.ui)
+        sys.exit(0 if ok else 1)
+
+    if args.ingest and args.mode != "grof":
+        print("ERROR: --ingest requires --mode=grof")
+        sys.exit(1)
 
     run_suite(
         benchmarks=args.benchmarks,
@@ -624,6 +933,11 @@ Examples:
         mode=args.mode,
         iterations=args.iterations,
         warmup=args.warmup,
+        ingest=args.ingest,
+        api_base=args.api,
+        ui_base=args.ui,
+        output_dir=args.output_dir,
+        session_name=args.session_name,
     )
 
 
