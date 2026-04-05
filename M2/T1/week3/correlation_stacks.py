@@ -1,13 +1,21 @@
-#!/usr/bin/env python3
 import os
 import subprocess
+import argparse
 from bcc import BPF
 import ctypes as ct
 import json
 import traceback
 from stack_resolver import resolve_stack
 
-OUTFILE = "cpu_correlation_with_stack.json"
+parser = argparse.ArgumentParser()
+parser.add_argument("--output", default="cpu_correlation_with_stack.json")
+args = parser.parse_args()
+
+OUTFILE = args.output
+
+output_dir = os.path.dirname(OUTFILE)
+if output_dir:
+    os.makedirs(output_dir, exist_ok=True)
 
 class CorrelationEvent(ct.Structure):
     _fields_ = [
@@ -63,7 +71,7 @@ b.attach_uprobe(
 
 stack_traces = b.get_table("stack_traces")
 
-f = open(OUTFILE, "a", buffering=1)
+f = open(OUTFILE, "w", buffering=1)
 
 def handle_event(cpu, data, size):
     ev = ct.cast(data, ct.POINTER(CorrelationEvent)).contents
@@ -86,6 +94,7 @@ def handle_event(cpu, data, size):
     }
 
     f.write(json.dumps(record) + "\n")
+    f.flush()
 
 b["correlation_events"].open_perf_buffer(handle_event)
 
