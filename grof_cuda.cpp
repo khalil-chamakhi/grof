@@ -123,11 +123,19 @@ static bool initRangeProfiler() {
     return false;
   }
 
+  // Get chip name from device (required by CUPTI 13.1+)
+  char chipName[64];
+  if (cuDeviceGetName(chipName, sizeof(chipName), device) != CUDA_SUCCESS) {
+    fprintf(stderr, "[GROF] Warning: Could not get device chip name\n");
+    return false;
+  }
+  fprintf(stderr, "[GROF] Detected chip: %s\n", chipName);
+
   // Initialize profiler host
   CUpti_Profiler_Host_Initialize_Params hostInitParams = {};
   hostInitParams.structSize = CUpti_Profiler_Host_Initialize_Params_STRUCT_SIZE;
   hostInitParams.profilerType = CUPTI_PROFILER_TYPE_RANGE_PROFILER;
-  hostInitParams.deviceIndex = device;
+  hostInitParams.pChipName = chipName;
 
   CUptiResult result = cuptiProfilerHostInitialize(&hostInitParams);
   if (result != CUPTI_SUCCESS) {
@@ -253,8 +261,8 @@ static bool initRangeProfiler() {
   CUpti_RangeProfiler_SetConfig_Params setConfigParams = {};
   setConfigParams.structSize = CUpti_RangeProfiler_SetConfig_Params_STRUCT_SIZE;
   setConfigParams.pRangeProfilerObject = g_rangeProfiler;
-  setConfigParams.pConfigImage = g_pConfigImage;
-  setConfigParams.configImageSize = g_configImageSize;
+  setConfigParams.pConfig = g_pConfigImage;
+  setConfigParams.configSize = g_configImageSize;
   setConfigParams.pCounterDataImage = g_pCounterData;
   setConfigParams.counterDataImageSize = g_counterDataSize;
   setConfigParams.range = CUPTI_UserRange;
