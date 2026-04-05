@@ -667,7 +667,27 @@ __attribute__((destructor)) void fini_grof() {
   fprintf(stderr, "[GROF] Metrics map has %zu entries\n",
           kernelMetricsMap.size());
 
-  std::ofstream f("gpu_trace.json");
+  // Determine output directory from GROF_OUTPUT_DIR env var (default: ".")
+  const char *outputDirEnv = getenv("GROF_OUTPUT_DIR");
+  std::string outputDir = (outputDirEnv && outputDirEnv[0] != '\0')
+                               ? std::string(outputDirEnv)
+                               : std::string(".");
+
+  // Create output directory if it doesn't exist (like mkdir -p)
+  {
+    std::string cmd = "mkdir -p \"" + outputDir + "\"";
+    int ret = system(cmd.c_str());
+    if (ret != 0) {
+      fprintf(stderr,
+              "[GROF] Warning: Could not create output directory: %s\n",
+              outputDir.c_str());
+    }
+  }
+
+  std::string outputPath = outputDir + "/gpu_trace.json";
+  fprintf(stderr, "[GROF] Writing trace to: %s\n", outputPath.c_str());
+
+  std::ofstream f(outputPath);
   f << "[\n";
   for (size_t i = 0; i < rawRecords.size(); ++i) {
     uint64_t extId = 0;
@@ -708,7 +728,7 @@ __attribute__((destructor)) void fini_grof() {
   }
   f << "]\n";
   f.close();
-  fprintf(stderr, "[GROF] Finalized. %zu records saved to gpu_trace.json\n",
-          rawRecords.size());
+  fprintf(stderr, "[GROF] Finalized. %zu records saved to %s\n",
+          rawRecords.size(), outputPath.c_str());
 }
 }
