@@ -4,10 +4,12 @@
  * Critical path remains mocked until backend endpoint is implemented.
  */
 
-import { useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { CorrelationProvider, useCorrelation } from "../context/CorrelationContext";
-import { buildFlamegraphData, buildTimelineEvents } from "../utils/traceBuilders";
+import { buildTimelineEvents } from "../utils/traceBuilders";
+import { fetchFlamegraph } from "../api/flamegraph";
+import type { FlamegraphNode } from "../types/flamegraph";
+import { useRef, useState, useEffect } from "react";
 import CorrelatedFlamegraph from "../components/CorrelatedFlamegraph";
 import CorrelatedTimeline from "../components/CorrelatedTimeline";
 import ConnectionThread from "../components/ConnectionThread";
@@ -42,6 +44,11 @@ function CorrelatedRunDetailsInner() {
   // ── Real data via hook ──────────────────────────────────────────────────
   const { data: metrics, loading, error } = useSession(id);
 
+  const [flamegraphData, setFlamegraphData] = useState<FlamegraphNode | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    fetchFlamegraph(id).then(setFlamegraphData).catch(() => {});
+  }, [id]);
   if (loading) {
     return (
       <div style={{ padding: "40px", textAlign: "center", color: "#888" }}>
@@ -89,9 +96,6 @@ function CorrelatedRunDetailsInner() {
   const gpuUsagePct = metrics ? formatPct(metrics.gpuTotalTimeMs, totalMs) : "0";
   const durationSec = Math.round(totalMs / 1000);
 
-  const flamegraphData = metrics
-    ? buildFlamegraphData(metrics.cpuFunctions, metrics.cpuTotalTimeMs)
-    : null;
 
   const timelineEvents = metrics
     ? buildTimelineEvents(metrics.gpuKernels, metrics.memcpyTimeMs)

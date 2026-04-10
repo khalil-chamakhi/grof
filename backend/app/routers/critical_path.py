@@ -36,6 +36,7 @@ def get_critical_path(
     path = []
     critical_time_ns = 0
     first_start_ns = None
+    total_ns = 0
 
     for gpu in gpu_events:
         cpu = (

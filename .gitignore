@@ -43,3 +43,9 @@ venv/
 =======
 .idea/
 
+*.db
+gpu_trace.json
+cpu_correlation_with_stack.json
+benchmarks/results/
+M2/T1/week3/gpu_trace.json
+M2/T1/week3/cpu_correlation_with_stack.json

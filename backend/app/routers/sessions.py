@@ -149,19 +149,31 @@ def get_flamegraph(
     if not cpu_rows:
         return {"name": "root", "value": 0, "children": []}
 
-    # Aggregate by function name
-    fn_counts: dict[str, int] = {}
+    # Build flamegraph tree from stacks
+    from collections import defaultdict
+    stacks = defaultdict(list)
     for sample, frame in cpu_rows:
-        fn_name = frame.function_name if frame else f"stack_{sample.stack_hash or 'unknown'}"
-        fn_counts[fn_name] = fn_counts.get(fn_name, 0) + 1
+        fn_name = frame.function_name if frame else (sample.stack_hash or 'unknown')
+        key = (sample.timestamp, sample.thread_id)
+        stacks[key].append(fn_name)
 
-    total = sum(fn_counts.values())
-    children = [
-        {"name": name, "value": count, "children": []}
-        for name, count in sorted(fn_counts.items(), key=lambda x: -x[1])
-    ]
+    import uuid as _uuid
+    def add_to_tree(node, frames):
+        if not frames:
+            return
+        name = frames[0]
+        for child in node['children']:
+            if child['name'] == name:
+                child['value'] += 1
+                add_to_tree(child, frames[1:])
+                return
+        new_node = {'id': str(_uuid.uuid4()), 'name': name, 'value': 1, 'children': [], 'relatedGpuEvents': []}
+        node['children'].append(new_node)
+        add_to_tree(new_node, frames[1:])
 
-    result = {"name": "root", "value": total, "children": children}
+    result = {'id': 'root', 'name': 'root', 'value': len(stacks), 'children': [], 'relatedGpuEvents': []}
+    for key, frames in stacks.items():
+        add_to_tree(result, frames)
     set_cache(cache_key, result)
     return result
 

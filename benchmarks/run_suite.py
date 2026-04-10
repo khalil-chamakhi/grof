@@ -274,8 +274,9 @@ class ProfilerContext:
       - cupti-only: Only CUPTI GPU tracing (no eBPF CPU profiler)
     """
 
-    def __init__(self, mode: str):
+    def __init__(self, mode: str, output_dir: "Path | None" = None):
         self.mode = mode
+        self.output_dir = output_dir or Path("/tmp/grof")
         self.ebpf_proc = None
         self.original_env = os.environ.copy()
 
@@ -292,14 +293,17 @@ class ProfilerContext:
         script = self._resolve_ebpf_script()
         if script.exists() and sys.platform == "linux":
             try:
+                output_file = str(self.output_dir / "cpu_correlation_with_stack.json")
                 self.ebpf_proc = subprocess.Popen(
-                    ["sudo", "python3", str(script)],
+                    ["sudo", "/usr/bin/python3", str(script),
+                     "--output", output_file],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     cwd=str(script.parent),
                 )
                 print(f"[Mode: {label}] eBPF profiler started (PID: {self.ebpf_proc.pid})")
                 print(f"[Mode: {label}] Script: {script}")
+                time.sleep(3)  # wait for BPF to compile and attach uprobes
             except Exception as e:
                 print(f"[Mode: {label}] WARNING: eBPF failed to start: {e}")
         else:
@@ -749,7 +753,7 @@ def run_suite(
                 overhead_results.append(result)
             else:
                 # Original M1 mode: Single run
-                with ProfilerContext(mode):
+                with ProfilerContext(mode, output_dir=resolved_output_dir if pipeline else None):
                     runner = BENCHMARK_RUNNERS[name]
                     config = BENCHMARK_CONFIG[name]
                     results = runner(config)

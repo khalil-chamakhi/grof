@@ -34,17 +34,19 @@ T1_SCRIPT="$REPO_ROOT/M2/T1/week3/correlation_stacks.py"
 T1_PID=""
 if [ -f "$T1_SCRIPT" ]; then
   echo "🔍 Starting T1 CPU profiler..."
-  sudo python3 "$T1_SCRIPT" --output "$OUTPUT_DIR/cpu_correlation_with_stack.json" &
+  sudo /usr/bin/python3 "$T1_SCRIPT" --output "$OUTPUT_DIR/cpu_correlation_with_stack.json" &
   T1_PID=$!
+  sleep 5  # wait for BPF to compile and attach uprobes
 else
   echo "⚠️  T1 profiler not found at $T1_SCRIPT — skipping CPU tracing"
 fi
+
 
 # 4. Run the workload with T2 GPU profiler via LD_PRELOAD
 T2_LIB="$REPO_ROOT/libgrof_cuda.so"
 echo "🚀 Running workload: $WORKLOAD"
 if [ -f "$T2_LIB" ]; then
-  GROF_OUTPUT_DIR="$OUTPUT_DIR" LD_PRELOAD="$T2_LIB" python3 "$WORKLOAD"
+  GROF_OUTPUT_DIR="$OUTPUT_DIR" LD_PRELOAD="/usr/local/cuda-12.8/targets/x86_64-linux/lib/libcupti.so.12 $T2_LIB" /mnt/data/venvs/grof-env/bin/python3 "$WORKLOAD"
 else
   echo "⚠️  T2 library not found at $T2_LIB — running workload without GPU tracing"
   python3 "$WORKLOAD"
@@ -57,6 +59,8 @@ if [ -n "$T1_PID" ]; then
   wait "$T1_PID" 2>/dev/null || true
   sleep 2
 fi
+
+
 
 # 6. Stop the session (also triggers auto-ingest from /data if files are there)
 echo "⏹️  Stopping session..."
