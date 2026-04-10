@@ -46,7 +46,10 @@ fi
 T2_LIB="$REPO_ROOT/libgrof_cuda.so"
 echo "🚀 Running workload: $WORKLOAD"
 if [ -f "$T2_LIB" ]; then
-  GROF_OUTPUT_DIR="$OUTPUT_DIR" LD_PRELOAD="/usr/local/cuda-12.8/targets/x86_64-linux/lib/libcupti.so.12 $T2_LIB" /mnt/data/venvs/grof-env/bin/python3 "$WORKLOAD"
+  GROF_OUTPUT_DIR="$OUTPUT_DIR" LD_PRELOAD="/usr/local/cuda-12.8/targets/x86_64-linux/lib/libcupti.so.12 $T2_LIB" /mnt/data/venvs/grof-env/bin/python3 "$WORKLOAD" &
+  WORKLOAD_PID=$!
+  export GROF_TARGET_PID=$WORKLOAD_PID
+  wait $WORKLOAD_PID
 else
   echo "⚠️  T2 library not found at $T2_LIB — running workload without GPU tracing"
   python3 "$WORKLOAD"

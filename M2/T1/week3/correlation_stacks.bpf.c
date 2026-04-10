@@ -64,3 +64,16 @@ int on_init_grof(struct pt_regs *ctx) {
     emit_event(ctx, CUDA_API_UNKNOWN);
     return 0;
 }
+
+int on_runtime_api_callback(struct pt_regs *ctx)
+{
+    struct correlation_event ev = {};
+    ev.timestamp_ns = bpf_ktime_get_ns();
+    ev.pid = get_pid();
+    ev.tid = get_tid();
+    ev.correlation_id = ev.timestamp_ns;
+    ev.api_kind = 2;
+    ev.stack_id = stack_traces.get_stackid(ctx, BPF_F_USER_STACK);
+    correlation_events.perf_submit(ctx, &ev, sizeof(ev));
+    return 0;
+}
